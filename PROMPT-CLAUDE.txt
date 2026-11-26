@@ -1,0 +1,124 @@
+You are redesigning the web UI of TargetSweep, a radar-tracking pedestal fan.
+Work in the repository at:
+
+    C:\Users\Dhyanesh M\Documents\Default Project\TargetSweep
+
+Read these first, in this order:
+
+    1. HANDOFF-CLAUDE.md          <- wiring, API, parameters, design brief
+    2. radar-gui/src/web_page.h   <- the ENTIRE front end (the file you edit)
+    3. radar-gui/src/main.cpp     <- firmware constants and HTTP handlers
+    4. radar-gui/src/fan.h        <- ESC throttle model
+    5. radar-gui/src/pan.h        <- stepper axis
+
+WHAT THE PRODUCT IS
+
+An ESP32 + HLK-LD2450 24 GHz radar on a stepper-driven pan head, with a BLDC fan
+on an RC ESC. The radar finds up to 3 people, the head turns toward the nearest
+one, and the fan blows at a throttle the user sets. There is no Home Assistant,
+no cloud and no companion app: the board runs its own Wi-Fi access point and
+serves this single page at http://192.168.4.1/.
+
+HARD CONSTRAINTS - breaking any of these breaks the product
+
+1. The page is one C++ raw string literal in radar-gui/src/web_page.h:
+
+       static const char PAGE_HTML[] PROGMEM = R"TSHTML( ... )TSHTML";
+
+   The text )TSHTML" must never appear inside the page.
+
+2. There is NO INTERNET on the device. No CDNs, no Google Fonts, no icon packs,
+   no remote images, no external JS. Inline CSS, inline SVG and inline base64
+   only. Every asset must be in the page itself.
+
+3. Mobile first. The user opens this on a phone, one hand, 360-420 px wide.
+   Single screen, one column, thumb-reachable controls, 44 px minimum targets.
+
+4. Keep the API contract exactly as documented in HANDOFF-CLAUDE.md section 5:
+   GET / , GET /api , GET /api/pan?cmd=... , GET /api/fan?cmd=...
+   Do not rename JSON fields. The firmware is already written against them.
+
+5. Keep every element id that the JavaScript binds to, or update the JavaScript
+   with it. Do not leave dead ids or orphan handlers.
+
+6. Polling is 10 Hz. Do not add animations that force a full layout every frame,
+   and do not add a second polling loop.
+
+7. Size budget: about 450 KB of flash is free; keep the page under 100 KB.
+
+WHAT ALREADY EXISTS AND MUST KEEP WORKING
+
+- Polar radar canvas: range rings, sweep, up to 3 targets with distinct colours,
+  trails, "no targets in view" state.
+- Status pill with honest link states: waiting / scanning / live / lost.
+- Header stats: fps, frame count, uptime.
+- Summary row: targets, last frame age, RX bytes.
+- Pan panel: hold-to-run left/right, Stop, Auto track, Set zero, plus position in
+  steps and degrees and current steps/s.
+- Fan panel: START/STOP, speed slider 0-100 %, live pulse width in microseconds.
+- Target cards: x/y offset in mm, distance, bearing, speed in m/s.
+- Footer: radar model, GPIO, baud, line level, bad-frame count, network mode/IP.
+
+CURRENT VISUAL IDENTITY
+
+Dark radar-console: near-black background, cyan accents, green for live, amber
+for manual/warning, red for errors, tabular monospace numerals. This identity is
+good - improve it, do not replace it with something generic.
+
+THE TASK
+
+Make it genuinely attractive and easier to use without losing any function.
+Specifically:
+
+- Better hierarchy: the radar canvas is the hero and should dominate the top of
+  the page; controls should sit below it, not compete with it.
+- Cleaner panels: consistent spacing, radii, borders and label treatment across
+  pan, fan and target cards.
+- Clearer states: waiting, scanning, live and lost should be unmistakable at a
+  glance, including when the radar is mid pin/baud scan.
+- Better number presentation: position, degrees, steps/s, throttle %, pulse
+  width should be easy to read at arm's length.
+- A more confident radar drawing: rings, ticks, bearing labels, a sweep that
+  reads as motion without being distracting.
+- Subtle polish: focus states, active states, disabled states, transitions on
+  press, no jank at 10 Hz.
+- Keep the fan panel's START/STOP unambiguous - the fan must never look like it
+  is running when it is not.
+
+Do not add features that need new endpoints. Do not add settings the firmware
+cannot honour.
+
+HOW TO VERIFY - DO THIS, DO NOT GUESS
+
+The repository ships a generated offline copy of the page with a fake API:
+
+    cd "C:\Users\Dhyanesh M\Documents\Default Project\TargetSweep\radar-gui"
+    py -3.12 .\make_preview.py
+    py -3.12 -m http.server 8765
+
+Then open http://127.0.0.1:8765/preview.html
+
+That copy fakes /api, /api/pan and /api/fan, so the radar draws two moving
+targets and every button responds with no hardware attached. Never hand-edit
+preview.html - it is generated and gets overwritten.
+
+Workflow: edit web_page.h -> run make_preview.py -> refresh -> repeat.
+Check the browser console for errors after each round; it must stay clean.
+
+DELIVERABLE
+
+- A modified radar-gui/src/web_page.h that builds with:
+      py -3.12 -m platformio run
+  It must compile with no new warnings and stay under 70 % flash.
+- A short summary of what changed visually and why.
+- If you change any id or JSON field, say so explicitly so the firmware can be
+  updated to match.
+
+DO NOT
+
+- Do not touch radar decoding (radar.h), the stepper pulse engine (pan.h) or the
+  ESC model (fan.h) unless the UI genuinely requires it.
+- Do not change pin assignments.
+- Do not add external network requests, analytics, service workers or a build
+  step. There is no toolchain in the browser and no internet on the device.
+- Do not reformat or "clean up" main.cpp as a side effect.

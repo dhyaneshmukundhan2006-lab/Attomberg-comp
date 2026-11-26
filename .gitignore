@@ -1,0 +1,29 @@
+# PlatformIO build output
+.pio/
+**/.pio/
+
+# Flutter build output
+app/build/
+app/.dart_tool/
+app/.flutter-plugins
+app/.flutter-plugins-dependencies
+
+# Generated page: rebuild with `py -3.12 make_preview.py`
+radar-gui/preview.html
+
+# Editor / agent backups
+*.bak
+*.orig
+
+# Local Wi-Fi credentials (copy secrets.example.h if it exists)
+radar-gui/include/secrets.h
+
+# Python
+__pycache__/
+*.pyc
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

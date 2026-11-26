@@ -1,0 +1,324 @@
+You are adding oscillation control to TargetSweep and re-skinning it as a finished
+consumer product for Atomberg. Work in:
+
+    C:\Users\Dhyanesh M\Documents\Default Project\TargetSweep
+
+Read these first, in this order:
+
+    1. HANDOFF-CLAUDE.md          <- wiring, API, parameters, current state
+    2. radar-gui/src/web_page.h   <- the ENTIRE front end (the file you edit)
+    3. radar-gui/src/main.cpp     <- firmware constants, HTTP handlers, tracking loop
+    4. radar-gui/src/pan.h        <- stepper axis (spin/stop/zero/limit)
+    5. radar-gui/src/fan.h        <- ESC throttle model
+    6. radar-gui/make_preview.py  <- offline preview generator + fake API
+
+THE PRODUCT
+
+An ESP32 + HLK-LD2450 24 GHz radar on a stepper-driven pan head, with a BLDC fan
+on an RC ESC. It finds people in the room, aims the head at the nearest one, and
+blows air at a throttle the user chooses. No cloud, no app, no Home Assistant:
+the board runs its own Wi-Fi access point and serves one page at
+http://192.168.4.1/.
+
+Today it is an engineering console. It must become something a customer would
+see on a fan they bought.
+
+================================================================================
+PART 1 - OSCILLATION CONTROL
+================================================================================
+
+The pan head can sweep back and forth through an adjustable arc. Within that arc
+the customer can mark one or two "slow zones" where the head travels more slowly,
+so the air lingers where people actually sit, and then crosses the empty part of
+the arc quickly.
+
+1.1 ARC CONTROL (the two sliders)
+
+Replace the pan panel with a large semi-circular arc, full page width, about
+half as tall as it is wide.
+
+- The arc spans the mechanical travel: -75 deg to +75 deg, 0 deg at top centre.
+- Two round, draggable handles sit on the arc: the LEFT limit and the RIGHT limit
+  of the sweep. Dragging them sets the oscillation range.
+- Show the numeric value next to each handle (for example -50 deg / +50 deg) and
+  the total sweep width in the middle (for example 100 deg).
+- Snap to 1 deg. Enforce a minimum span of 15 deg. Clamp both handles to the
+  mechanical limits.
+- Draw tick marks every 15 deg with small labels every 30 deg.
+- Draw a live needle / dot for the current head position, driven by
+  pan.g from /api at 10 Hz. It must move smoothly, not jump.
+- Dragging a handle must not fire a request on every pixel: debounce to ~120 ms
+  and send one update.
+
+1.2 SLOW ZONES (the extra slider)
+
+Below the arc, a compact row of zone controls:
+
+- A button "Add zone" adds a slow zone. Maximum 2 zones. When 2 exist the button
+  is disabled.
+- A zone is an arc segment drawn on the same arc, tinted orange, drawn inside the
+  sweep range. It has two draggable edges and a small x to delete it.
+- A zone must be at least 5 deg wide, must stay inside the sweep range, and zones
+  must not overlap each other. Clamp while dragging.
+- Each zone has its own speed multiplier slider: 10 % to 100 % of the sweep
+  speed. Default 35 %. Show it as a small slider directly under the zone's row,
+  not as a modal.
+- Label zones "Zone 1" and "Zone 2" and show their span, for example "20 deg to
+  45 deg - 35 % speed".
+
+1.3 SPEED SLIDERS
+
+Two sliders, clearly labelled in customer language, not engineering language:
+
+- "Sweep speed" - how fast the head crosses the arc where there is no zone.
+  Range 100-1200 steps/s. Default 600. Label it as Slow / Fast, not steps/s, but
+  keep the numeric value in small type.
+- "Zone speed" - the default multiplier for new zones. Range 10-100 %. Default
+  35 %. This is the "external slider" that governs how much the head slows down
+  inside a zone.
+
+Per-zone sliders override the default for that zone.
+
+1.4 ON / OFF AND PRIORITY
+
+- A prominent Oscillation switch (ON / OFF), default ON.
+- Behaviour rules, in this priority order:
+  1. A manual pan command (left / right / stop) suspends oscillation and puts the
+     page in manual mode.
+  2. Auto tracking with a live target wins over oscillation: the head follows the
+     person.
+  3. When auto mode is on and no target has been seen for 3 s, oscillation resumes
+     from wherever the head currently is, moving toward the far limit first.
+- Oscillation must never fight tracking: no dithering at the handover. Add a
+  short settle delay (200 ms) after tracking ends before sweeping resumes.
+- Pressing Set zero stops motion, zeroes position, and leaves oscillation paused
+  until the user moves again or re-enables it.
+
+1.5 MOTION
+
+- Constant speed within a segment; no acceleration needed.
+- Reverse at each limit immediately, but pause 250 ms at each end so it reads as
+  deliberate rather than twitchy.
+- Speed is chosen per segment: if the head is inside a slow zone, use
+  sweepSpeed x zoneMultiplier; otherwise use sweepSpeed.
+- Direction changes must never happen mid-pulse (pan.h already guarantees this;
+  do not bypass it).
+
+================================================================================
+PART 2 - FIRMWARE CONTRACT (implement both sides)
+================================================================================
+
+The UI cannot fake this. Add a small module and an endpoint.
+
+2.1 New file radar-gui/src/sweep.h
+
+A Sweep class that owns the oscillation state machine. Suggested interface:
+
+    void begin(int32_t limitSteps, float stepsPerDeg);
+    void setRange(float leftDeg, float rightDeg);
+    void setZones(const Zone* zones, uint8_t count);   // Zone { float a, b; uint8_t pct; }
+    void setSpeed(uint32_t sps);
+    void setEnabled(bool on);
+    void pause();                 // tracking or manual took over
+    void resume();                // resume from current position
+    void update(int32_t posSteps); // called from the 20 Hz control tick
+
+It computes a direction and a steps/s and calls pan.spin(dir, sps) /
+pan.stop(). It must not own the pulse loop.
+
+2.2 New endpoint GET /api/osc
+
+    cmd=on | off
+    cmd=set&left=-50&right=50&speed=600&z1a=20&z1b=45&z1p=35&z2a=&z2b=&z2p=
+
+Rules:
+- left/right in degrees, clamped to +/-PAN_LIMIT_DEG, minimum span 15 deg.
+- speed clamped 100..1200.
+- zone fields optional; omit z2a/z2b to remove zone 2; empty z1a removes zone 1.
+- zone a/b clamped inside the range, minimum width 5 deg, zones sorted and
+  de-overlapped server side.
+- percent clamped 10..100.
+
+Response and the /api payload gain:
+
+    "osc": {
+      "on": 1,
+      "l": -50, "r": 50,
+      "s": 600,
+      "z": [ { "a": 20, "b": 45, "p": 35 } ],
+      "active": 1        // 1 while actually sweeping
+    }
+
+2.3 Do not break
+
+- /api/pan and /api/fan keep their exact current shape.
+- The radar pin/baud scan, the tracking hysteresis and the +/-75 deg soft limit
+  are unchanged.
+- Manual commands still take priority over everything.
+
+================================================================================
+PART 3 - THEME: WHITE + ORANGE, ATOMBERG
+================================================================================
+
+Replace the dark radar console with a bright appliance interface.
+
+3.1 Palette
+
+    Background        #FFFFFF  (page)  /  #F5F6F7 (subtle section wash)
+    Card              #FFFFFF  with 1px #ECEDEF border, radius 20, soft shadow
+    Primary orange    #FF6A00   (buttons, active states, needle, zones)
+    Orange tint       #FFF1E6   (zone fill, selected rows)
+    Text primary      #16181C
+    Text secondary    #6B7280
+    Divider           #ECEDEF
+    Success           #12A150   (fan running / target locked)
+    Danger            #E5484D   (fault, sensor missing)
+
+No dark mode. No neon. No glow. It should look like a kitchen appliance, not a
+radar console.
+
+3.2 Typography
+
+System sans only (system-ui, -apple-system, Segoe UI, Roboto). No web fonts.
+Large, confident headings. Numerals tabular. Minimum body size 14 px, headings
+20-24 px.
+
+3.3 Logo
+
+Atomberg wordmark in the header, inline SVG, no external file. Draw "atomberg"
+in lowercase, semi-bold, dark text, with a small orange circular/orbit mark to
+its left. Keep it 24-28 px tall, left aligned, with the page title beside it or
+below it. If a real Atomberg SVG asset is supplied, use it inline in place of
+this drawing.
+
+3.4 Remove the engineering data
+
+Delete these from the visible page entirely:
+
+- fps
+- frame count
+- uptime
+- last-frame age
+- RX bytes
+- baud rate, GPIO number, line-level percentage, bad-frame count
+- phase names such as "probe", "pin-scan", "baud-scan"
+
+Replace them with plain status language in one status chip:
+
+    "Ready"            radar locked, nothing tracked
+    "Tracking you"     a live target is being followed
+    "Sweeping"         oscillation running
+    "Starting up"      boot / arming
+    "Sensor not found" no radar link, with a short hint to check the cable
+
+Everything technical moves into a collapsed "Diagnostics" section at the very
+bottom, closed by default, for service use only. If you think even that hurts the
+product feel, hide it behind a long-press on the logo instead.
+
+3.5 Keep, but restyle
+
+- Radar drawing: still useful, keep it but make it light - thin grey rings, orange
+  sweep, orange target dot, no grid clutter.
+- Fan panel: START / STOP and the speed slider stay, as the most prominent
+  controls after the arc.
+- Target info: replace raw millimetres with human wording, for example
+  "2.4 m ahead, 30 deg right". Drop mm and cm/s from the main view.
+- Manual pan buttons: keep as a small "Aim" control, secondary styling.
+
+================================================================================
+PART 4 - LAYOUT AND FEEL
+================================================================================
+
+Single column, mobile first, 360-420 px, no horizontal scroll.
+
+Order on the page:
+
+    1. Header: Atomberg logo + status chip
+    2. Radar arc (hero, with handles, zones, live needle)
+    3. Sweep speed + Zone speed sliders, Add zone
+    4. Oscillation ON/OFF
+    5. Fan: START/STOP + speed
+    6. Aim (manual left/right, stop, set zero) - collapsed by default
+    7. Target summary
+    8. Diagnostics (collapsed)
+
+Touch: every control at least 44 px tall. Handles need a 44 px invisible hit
+area even if drawn smaller. Use pointer events, not click, for dragging. Never
+let a drag also scroll the page (touch-action: none on the arc).
+
+Motion: 150-200 ms ease on state changes, a slow orange sweep on the radar, and
+the needle interpolating between 10 Hz samples. Nothing else animates.
+
+================================================================================
+PART 5 - HARD CONSTRAINTS
+================================================================================
+
+1. The page is one C++ raw string in radar-gui/src/web_page.h:
+
+       static const char PAGE_HTML[] PROGMEM = R"TSHTML( ... )TSHTML";
+
+   The text )TSHTML" must never appear inside it.
+
+2. No internet on the device. No CDN, no Google Fonts, no icon packs, no remote
+   images, no external JS. Inline CSS, inline SVG and inline base64 only.
+
+3. Keep the API contract in HANDOFF-CLAUDE.md section 5, extended only by
+   /api/osc as specified above.
+
+4. Keep every element id the JavaScript uses, or update the JavaScript with it.
+
+5. Polling stays at 10 Hz. Do not add a second poll loop.
+
+6. Size: keep the page under 100 KB; total firmware must stay under 70 % flash.
+
+7. Do not touch radar decoding (radar.h) or the stepper pulse engine (pan.h).
+
+================================================================================
+PART 6 - VERIFY, DO NOT GUESS
+================================================================================
+
+Offline preview with a fake API:
+
+    cd "C:\Users\Dhyanesh M\Documents\Default Project\TargetSweep\radar-gui"
+    py -3.12 .\make_preview.py
+    py -3.12 -m http.server 8765
+
+Open http://127.0.0.1:8765/preview.html
+
+Extend the mock in make_preview.py so it:
+
+- moves pan.g back and forth inside the configured range, slowing inside zones,
+- accepts and echoes /api/osc commands,
+- keeps the two moving targets.
+
+Then verify by hand:
+
+- Drag both handles to the extremes and back; values and the arc stay in sync.
+- Add two zones, drag their edges, delete one, confirm they cannot overlap or
+  leave the sweep range.
+- Move the zone speed slider and confirm the mock slows the needle inside zones.
+- Toggle oscillation off; the needle stops.
+- Press Set zero; position returns to 0 and the needle jumps to centre.
+- Resize to 360 px wide; nothing overflows and every control is reachable.
+- Browser console must stay clean.
+
+Firmware build:
+
+    py -3.12 -m platformio run
+
+Must compile with no new warnings.
+
+================================================================================
+PART 7 - DELIVERABLES
+================================================================================
+
+1. radar-gui/src/web_page.h - the redesigned page.
+2. radar-gui/src/sweep.h - the oscillation state machine.
+3. radar-gui/src/main.cpp - /api/osc route, osc block in /api, tracking/oscillation
+   priority wiring, Sweep instance and update call.
+4. make_preview.py - extended mock.
+5. HANDOFF-CLAUDE.md - updated API table, new parameters, new layout notes.
+6. A short summary: what changed, any id or JSON field renamed, and anything a
+   firmware engineer must know.
+
+Report every API or id change explicitly. Do not silently rename anything.

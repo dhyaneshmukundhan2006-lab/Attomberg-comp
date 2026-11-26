@@ -1,0 +1,237 @@
+# =============================================================================
+# TargetSweep - radar-only node (HLK-LD2450 + ESP32)
+#
+# Purpose: get the radar onto the network and into a GUI (Home Assistant or the
+# built-in web page) before any motor work. No stepper, no ESC, no fan logic.
+#
+# Wiring (ESP32 DevKit):
+#   LD2450 5V   -> 5V
+#   LD2450 GND  -> GND
+#   LD2450 TX   -> GPIO16   (ESP32 RX)
+#   LD2450 RX   -> GPIO17   (ESP32 TX)
+#
+# Flash:
+#   esphome run targetsweep-radar.yaml
+# or paste this file into the ESPHome dashboard (HA add-on) and press Install.
+# =============================================================================
+
+substitutions:
+  devicename: targetsweep-radar
+  friendly_name: TargetSweep Radar
+  radar_rx_pin: GPIO16
+  radar_tx_pin: GPIO17
+
+esphome:
+  name: ${devicename}
+  friendly_name: ${friendly_name}
+  comment: HLK-LD2450 24 GHz multi-target radar
+
+esp32:
+  board: esp32dev
+  framework:
+    type: esp-idf
+
+logger:
+  level: INFO
+
+# Home Assistant native API. Remove the encryption block if you prefer the
+# plaintext API (ESPHome will warn, HA still connects).
+api:
+  encryption:
+    key: !secret api_key
+  reboot_timeout: 0s
+
+ota:
+  - platform: esphome
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  # Fallback hotspot if the configured network is unreachable.
+  # Connect to "TargetSweep Fallback" / "targetsweep" and open 192.168.4.1
+  ap:
+    ssid: "TargetSweep Fallback"
+    password: "targetsweep"
+
+captive_portal:
+
+# Built-in browser page: http://<device-ip>/
+# Shows every entity live, which is enough to verify the radar without HA.
+web_server:
+  port: 80
+  version: 3
+
+# ---------------------------------------------------------------------------
+# Radar
+# ---------------------------------------------------------------------------
+uart:
+  id: uart_ld2450
+  rx_pin: ${radar_rx_pin}
+  tx_pin: ${radar_tx_pin}
+  baud_rate: 256000
+  parity: NONE
+  stop_bits: 1
+  data_bits: 8
+
+ld2450:
+  id: ld2450_radar
+  uart_id: uart_ld2450
+
+binary_sensor:
+  - platform: ld2450
+    ld2450_id: ld2450_radar
+    has_target:
+      name: Presence
+    has_moving_target:
+      name: Moving target
+    has_still_target:
+      name: Still target
+
+text_sensor:
+  - platform: ld2450
+    ld2450_id: ld2450_radar
+    version:
+      name: LD2450 firmware
+    target_1:
+      direction:
+        name: T1 direction
+    target_2:
+      direction:
+        name: T2 direction
+    target_3:
+      direction:
+        name: T3 direction
+
+button:
+  - platform: ld2450
+    ld2450_id: ld2450_radar
+    restart:
+      name: LD2450 restart
+      entity_category: config
+    factory_reset:
+      name: LD2450 factory reset
+      entity_category: config
+
+switch:
+  - platform: ld2450
+    ld2450_id: ld2450_radar
+    bluetooth:
+      name: LD2450 Bluetooth
+      entity_category: config
+    multi_target:
+      name: LD2450 multi-target
+      entity_category: config
+
+# 4 Hz updates are a good compromise between a smooth plot and Wi-Fi/HA load.
+# `timeout: 1s` re-sends the last reading if a frame is dropped, so a single lost
+# packet does not blank the plot. The LD2450 component publishes NaN (unknown)
+# for an empty target slot, not (0,0), so a marker disappears when the person
+# leaves. Remove the throttle for the full 10 Hz rate.
+sensor:
+  - platform: ld2450
+    ld2450_id: ld2450_radar
+    target_count:
+      name: Target count
+      filters: [{throttle: 250ms}]
+    still_target_count:
+      name: Still target count
+      filters: [{throttle: 250ms}]
+    moving_target_count:
+      name: Moving target count
+      filters: [{throttle: 250ms}]
+
+  - platform: ld2450
+    ld2450_id: ld2450_radar
+    target_1:
+      x:
+        name: T1 X
+        unit_of_measurement: mm
+        filters:
+          - timeout: 1s
+          - throttle: 250ms
+      y:
+        name: T1 Y
+        unit_of_measurement: mm
+        filters:
+          - timeout: 1s
+          - throttle: 250ms
+      angle:
+        name: T1 angle
+        filters:
+          - timeout: 1s
+          - throttle: 250ms
+      distance:
+        name: T1 distance
+        unit_of_measurement: mm
+        filters:
+          - timeout: 1s
+          - throttle: 250ms
+      speed:
+        name: T1 speed
+        filters:
+          - timeout: 1s
+          - throttle: 250ms
+
+  - platform: ld2450
+    ld2450_id: ld2450_radar
+    target_2:
+      x:
+        name: T2 X
+        unit_of_measurement: mm
+        filters:
+          - timeout: 1s
+          - throttle: 250ms
+      y:
+        name: T2 Y
+        unit_of_measurement: mm
+        filters:
+          - timeout: 1s
+          - throttle: 250ms
+      angle:
+        name: T2 angle
+        filters:
+          - timeout: 1s
+          - throttle: 250ms
+      distance:
+        name: T2 distance
+        unit_of_measurement: mm
+        filters:
+          - timeout: 1s
+          - throttle: 250ms
+      speed:
+        name: T2 speed
+        filters:
+          - timeout: 1s
+          - throttle: 250ms
+
+  - platform: ld2450
+    ld2450_id: ld2450_radar
+    target_3:
+      x:
+        name: T3 X
+        unit_of_measurement: mm
+        filters:
+          - timeout: 1s
+          - throttle: 250ms
+      y:
+        name: T3 Y
+        unit_of_measurement: mm
+        filters:
+          - timeout: 1s
+          - throttle: 250ms
+      angle:
+        name: T3 angle
+        filters:
+          - timeout: 1s
+          - throttle: 250ms
+      distance:
+        name: T3 distance
+        unit_of_measurement: mm
+        filters:
+          - timeout: 1s
+          - throttle: 250ms
+      speed:
+        name: T3 speed
+        filters:
+          - timeout: 1s
+          - throttle: 250ms
